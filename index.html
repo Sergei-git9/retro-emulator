@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Ретро Эмулятор Онлайн</title>
+  <style>
+    *{margin:0;padding:0;box-sizing:border-box}body{background:#111;color:#fff;font-family:Arial;overflow:hidden}
+    #app{height:100vh;display:flex;flex-direction:column}#rom-list{padding:15px;background:#222;max-height:40vh;overflow:auto}
+    .rom-item{padding:12px;margin:8px 0;background:#333;border-radius:8px;display:flex;justify-content:space-between;align-items:center;cursor:pointer}
+    .rom-item:hover{background:#444}.rom-item.play{background:#0a0;color:#000;font-weight:bold}
+    .delete-btn{background:#c00;color:#fff;border:none;padding:6px 10px;border-radius:4px;cursor:pointer}
+    #emulator-container{flex:1;position:relative;background:#000}#game-canvas{width:100%;height:100%;image-rendering:pixelated;display:none}
+    #controls{position:absolute;bottom:20px;left:50%;transform:translateX(-50%);display:none;z-index:10}
+    .btn{width:60px;height:60px;margin:5px;background:rgba(255,255,255,0.2);border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:bold;user-select:none}
+    #upload-area{padding:20px;text-align:center;border:2px dashed #555;margin:15px;border-radius:10px}
+    button{background:#0066cc;color:#fff;border:none;padding:12px 20px;margin:10px;border-radius:6px;cursor:pointer}
+    #status{text-align:center;padding:10px;background:#222}#loading{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%)}
+    @media (max-width:768px){#controls{display:block}}
+  </style>
+</head>
+<body>
+  <div id="app">
+    <div id="rom-list">
+      <div id="upload-area">
+        <h3>🎮 Добавить ROM</h3>
+        <button onclick="document.getElementById('rom-input').click()">Выбрать файл</button>
+        <input type="file" id="rom-input" accept=".bin,.gen,.smd,.md,.nes,.smc,.sfc,.gb,.gbc,.zip" />
+        <p><small>Sega (.gen/.bin), NES (.nes), SNES (.smc), Game Boy (.gb)</small></p>
+      </div>
+      <div id="roms"></div>
+    </div>
+    <div id="emulator-container">
+      <div id="loading">Загрузка эмулятора...</div>
+      <div id="game-canvas"></div>
+      <div id="controls">
+        <div class="dpad">
+          <div class="btn" data-key="up">↑</div><br>
+          <div class="btn" data-key="left">←</div><div class="btn" style="width:60px;height:60px;opacity:0"></div><div class="btn" data-key="right">→</div><br>
+          <div class="btn" data-key="down">↓</div>
+        </div>
+        <div class="buttons">
+          <div class="btn" data-key="b">B</div><div class="btn" data-key="a">A</div><br>
+          <div class="btn" data-key="y">Y</div><div class="btn" data-key="x">X</div><br>
+          <div class="btn" data-key="start">START</div><div class="btn" data-key="select">SEL</div>
+        </div>
+      </div>
+    </div>
+    <div id="status">Готов к игре</div>
+  </div>
+
+  <!-- Стабильный CDN 2025 -->
+  <script src="https://cdn.emulatorjs.org/stable/loader.js"></script>
+  <script>
+    // Фикс пути к data (ядра Sega/NES)
+    EJS_pathtodata = 'https://cdn.emulatorjs.org/stable/data/';
+
+    let db;
+    const req = indexedDB.open('RomsDB', 1);
+    req.onupgradeneeded = e => { db = e.target.result; db.createObjectStore('roms', { keyPath: 'name' }); };
+    req.onsuccess = e => { db = e.target.result; loadRoms(); };
+
+    const coreMap = {'.bin':'genesis_plus_gx','.gen':'genesis_plus_gx','.smd':'genesis_plus_gx','.md':'genesis_plus_gx',
+                     '.nes':'nestopia','.smc':'snes9x','.sfc':'snes9x','.gb':'gambatte','.gbc':'gambatte','.zip':'genesis_plus_gx'};
+
+    document.getElementById('rom-input').onchange = async e => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const data = await file.arrayBuffer();
+      const tx = db.transaction('roms', 'readwrite');
+      tx.objectStore('roms').add({ name: file.name, data });
+      await tx.done;
+      loadRoms();
+      document.getElementById('status').textContent = `Добавлено: ${file.name}`;
+    };
+
+    function loadRoms() {
+      const div = document.getElementById('roms'); div.innerHTML = '';
+      const tx = db.transaction('roms');
+      tx.objectStore('roms').openCursor().onsuccess = e => {
+        const c = e.target.result;
+        if (c) {
+          const r = c.value;
+          const el = document.createElement('div'); el.className = 'rom-item';
+          el.innerHTML = `<span>${r.name}</span><button class="delete-btn" onclick="del('${r.name}')">×</button>`;
+          el.onclick = ev => { if (ev.target.tagName !== 'BUTTON') play(r); };
+          div.appendChild(el);
+          c.continue();
+        }
+      };
+    }
+    window.del = name => { if(confirm('Удалить?')) { db.transaction('roms','readwrite').objectStore('roms').delete(name).onsuccess = loadRoms; }};
+    
+    let emu;
+    async function play(rom) {
+      document.querySelectorAll('.rom-item').forEach(el=>el.classList.remove('play'));
+      event.target.closest('.rom-item').classList.add('play');
+      if (emu) emu.stop();
+      const core = coreMap[rom.name.slice(rom.name.lastIndexOf('.')).toLowerCase()] || 'genesis_plus_gx';
+      document.getElementById('loading').style.display = 'block';
+      document.getElementById('game-canvas').style.display = 'block';
+      emu = EJS('#game-canvas', { core, rom: URL.createObjectURL(new Blob([rom.data])) });
+      emu.on('ready', () => { 
+        document.getElementById('loading').style.display = 'none'; 
+        document.getElementById('status').textContent = `Игра: ${rom.name}`;
+      });
+    }
+
+    // Джойстик + клавиатура
+    document.querySelectorAll('.btn').forEach(b => {
+      const k = b.dataset.key;
+      const map = {up:'UP',down:'DOWN',left:'LEFT',right:'RIGHT',a:'A',b:'B',x:'X',y:'Y',start:'START',select:'SELECT'};
+      ['touchstart','mousedown'].forEach(ev => b.addEventListener(ev, e=>{e.preventDefault(); if(emu) emu.input(map[k], true);}));
+      ['touchend','mouseup'].forEach(ev => b.addEventListener(ev, ()=>{if(emu) emu.input(map[k], false);}));
+    });
+    const keyMap = {ArrowUp:'UP',ArrowDown:'DOWN',ArrowLeft:'LEFT',ArrowRight:'RIGHT',x:'A',z:'B',a:'Y',s:'X',Enter:'START',Shift:'SELECT'};
+    document.addEventListener('keydown', e => { const k = keyMap[e.key]; if(k && emu) emu.input(k, true); });
+    document.addEventListener('keyup', e => { const k = keyMap[e.key]; if(k && emu) emu.input(k, false); });
+  </script>
+</body>
+</html>
